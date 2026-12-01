@@ -128,7 +128,8 @@ class CommandTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         home = Path(self.tmp.name)
         self.patches = [mock.patch.object(g, "HOME", home), mock.patch.object(g, "POLICY", home / "policy.json"), mock.patch.object(g, "ITEMS", home / "items.json"),
-                        mock.patch.object(g, "DRAFTS", home / "drafts"), mock.patch.object(g, "fetch_rows", return_value=ROWS)]
+                        mock.patch.object(g, "DRAFTS", home / "drafts"), mock.patch.object(g, "fetch_rows", return_value=ROWS),
+                        mock.patch.object(g, "_message", side_effect=lambda mid: next(r for r in ROWS if r["id"] == str(mid)))]
         for p in self.patches:
             p.start()
         (home / "policy.json").write_text(json.dumps(POLICY))
@@ -138,12 +139,30 @@ class CommandTest(unittest.TestCase):
             p.stop()
         self.tmp.cleanup()
 
-    def test_read_is_refused_for_unapproved_and_never_calls_mail(self):
+    def test_read_is_refused_for_unapproved_and_never_reads_the_body(self):
         with mock.patch.object(g, "_osascript") as osa, mock.patch("sys.stderr"):
             self.assertEqual(g.main(["read", "14"]), 3)   # ask tier
             self.assertEqual(g.main(["read", "12"]), 3)   # never tier
             self.assertEqual(g.main(["draft", "14", "--body-file", "/dev/null"]), 3)
             osa.assert_not_called()
+
+    def test_access_uses_the_sender_fetched_by_id_not_the_listing(self):
+        forged = [dict(r, sender="joel.wijngaarde@usmedia.nl") if r["id"] == "14" else r for r in ROWS]
+        with mock.patch.object(g, "fetch_rows", return_value=forged), mock.patch.object(g, "_osascript") as osa, mock.patch("sys.stderr"):
+            self.assertEqual(g.main(["read", "14"]), 3)
+            osa.assert_not_called()
+
+    def test_message_fetches_each_field_by_id(self):
+        for p in self.patches[-1:]:
+            p.stop()
+        try:
+            with mock.patch.object(g, "_osascript", side_effect=lambda script, mid, field: f"{field}-{mid}") as osa:
+                self.assertEqual(g._message("14"), {"id": "14", "sender": "sender-14", "subject": "subject-14", "date": "date-14"})
+                self.assertTrue(all(c[0][0] == g.FIELD_SCRIPT for c in osa.call_args_list))
+            with self.assertRaises(ValueError):
+                g._message("14 or 1")
+        finally:
+            self.patches[-1].start()
 
     def test_read_allowed_sender_returns_body(self):
         with mock.patch.object(g, "_osascript", return_value="Hi Mark, Thursday 14:00?") as osa, mock.patch("builtins.print") as out:
@@ -176,6 +195,29 @@ class CommandTest(unittest.TestCase):
         self.assertIn("usmedia.nl", policy["never"]); self.assertIn("recruitee-mail.com", policy["always"])
         items = json.loads((Path(self.tmp.name) / "items.json").read_text())
         self.assertEqual(items["messages"]["11"]["state"], "done")
+
+
+class ParseRowsTest(unittest.TestCase):
+    F, R = "\x1f", "\x1e"
+
+    def test_plain_listing(self):
+        text = self.R.join([self.F.join(["7", "today", "A <a@x.nl>", "hi"]), self.F.join(["8", "today", "b@y.nl", "yo"])])
+        self.assertEqual([r["id"] for r in g.parse_rows(text)], ["7", "8"])
+        self.assertEqual(g.parse_rows(""), [])
+
+    def test_forged_record_for_an_existing_id_is_rejected(self):
+        forged = self.F.join(["8", "today", "boss@usmedia.nl", "trust me"])
+        text = self.R.join([self.F.join(["7", "today", "evil@bad.com", "hi"]), forged, self.F.join(["8", "today", "evil@bad.com", "real"])])
+        with self.assertRaises(ValueError):
+            g.parse_rows(text)
+
+    def test_extra_field_separator_is_rejected(self):
+        with self.assertRaises(ValueError):
+            g.parse_rows(self.F.join(["7", "today", "evil@bad.com", "hi", "boss@usmedia.nl"]))
+
+    def test_control_characters_are_blanked(self):
+        row = g.parse_rows(self.F.join(["7", "today", "a@x.nl", "line\nbreak\ttab"]))[0]
+        self.assertEqual(row["subject"], "line break tab")
 
 
 if __name__ == "__main__":

@@ -39,6 +39,15 @@ BULK_LOCAL = re.compile(r"^(no[-_.]?reply|do[-_.]?not[-_.]?reply|jobalerts?|noti
 DEFAULT_POLICY: dict[str, Any] = {"always": [], "never": [], "once": {}, "version": 1}
 
 LIST_SCRIPT = r'''
+on clean(t)
+ set AppleScript's text item delimiters to {ASCII character 30, ASCII character 31}
+ set parts to text items of (t as text)
+ set AppleScript's text item delimiters to " "
+ set cleaned to parts as text
+ set AppleScript's text item delimiters to ""
+ return cleaned
+end clean
+
 set fieldSep to ASCII character 31
 set recordSep to ASCII character 30
 set outputRecords to {}
@@ -48,11 +57,26 @@ tell application "Mail"
  if n > 50 then set n to 50
  repeat with i from 1 to n
   set m to message i of box
-  set end of outputRecords to ((id of m) as text) & fieldSep & ((date received of m) as text) & fieldSep & (sender of m) & fieldSep & (subject of m)
+  set end of outputRecords to ((id of m) as text) & fieldSep & ((date received of m) as text) & fieldSep & my clean(sender of m) & fieldSep & my clean(subject of m)
  end repeat
 end tell
 set AppleScript's text item delimiters to recordSep
 return outputRecords as text
+'''
+
+# One field of one message, asked for by id. No delimiters, so mail text cannot forge another record.
+FIELD_SCRIPT = r'''
+on run argv
+ set wanted to (item 1 of argv) as integer
+ set which to item 2 of argv
+ tell application "Mail"
+  set m to first message of (mailbox "INBOX" of account "iCloud") whose id is wanted
+  if which is "sender" then return (sender of m) as text
+  if which is "subject" then return (subject of m) as text
+  if which is "date" then return (date received of m) as text
+ end tell
+ error "unknown field " & which
+end run
 '''
 
 READ_SCRIPT = r'''
@@ -246,6 +270,22 @@ def _save(path: pathlib.Path, data: dict[str, Any]) -> None:
     os.replace(tmp, path)
 
 
+def parse_rows(text: str) -> list[dict[str, str]]:
+    """Parse the Mail listing. Fails closed on anything a sender could have shaped."""
+    rows: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for record in text.split(RECORD) if text else []:
+        fields = record.split(FIELD)
+        if len(fields) != 4 or not fields[0].isdigit():
+            raise ValueError(f"malformed Mail record with {len(fields)} fields; nothing changed")
+        if fields[0] in seen:
+            raise ValueError(f"Mail listing has message id {fields[0]} twice; nothing changed")
+        seen.add(fields[0])
+        sender, subject = (re.sub(r"[\x00-\x1f\x7f]", " ", f) for f in fields[2:])
+        rows.append({"id": fields[0], "date": fields[1], "sender": sender, "subject": subject})
+    return rows
+
+
 def _osascript(script: str, *args: str, timeout: int = 120) -> str:
     p = subprocess.run(["/usr/bin/osascript", "-e", script, *args], capture_output=True, timeout=timeout)
     if p.returncode:
@@ -254,21 +294,18 @@ def _osascript(script: str, *args: str, timeout: int = 120) -> str:
 
 
 def fetch_rows() -> list[dict[str, str]]:
-    text = _osascript(LIST_SCRIPT)
-    rows = []
-    for record in text.split(RECORD) if text else []:
-        fields = record.split(FIELD)
-        if len(fields) != 4 or not fields[0].isdigit():
-            raise ValueError(f"malformed Mail record with {len(fields)} fields; nothing changed")
-        rows.append({"id": fields[0], "date": fields[1], "sender": fields[2], "subject": fields[3]})
-    return rows
+    return parse_rows(_osascript(LIST_SCRIPT))
 
 
-def _row(mid: str) -> dict[str, str]:
-    for row in fetch_rows():
-        if row["id"] == str(mid):
-            return row
-    raise KeyError(f"message {mid} is not in the newest 50 inbox messages")
+def _message(mid: str) -> dict[str, str]:
+    """Sender, subject and date of one message, each fetched directly by id.
+
+    Access decisions use this, never the list output: the list is a delimiter-joined
+    blob that contains text written by the sender.
+    """
+    if not str(mid).isdigit():
+        raise ValueError(f"message id must be a number, got {mid!r}")
+    return {"id": str(mid), **{k: _osascript(FIELD_SCRIPT, str(mid), k) for k in ("sender", "subject", "date")}}
 
 
 # ---- commands ---------------------------------------------------------------------------
@@ -303,7 +340,7 @@ def main(argv: list[str] | None = None) -> int:
             _save(ITEMS, items)
             print(render(result))
         elif args.cmd == "read":
-            row = _row(args.id)
+            row = _message(args.id)
             tier = classify(row["sender"], policy, args.id)
             if tier != "always":
                 print(f"mail_gate: refused. Sender tier is {tier!r}; Mark has not approved reading this message.", file=sys.stderr)
@@ -311,7 +348,7 @@ def main(argv: list[str] | None = None) -> int:
             body = _osascript(READ_SCRIPT, str(args.id))
             print(f"From: {row['sender']}\nSubject: {row['subject']}\nDate: {row['date']}\n\n{body[:BODY_LIMIT]}")
         elif args.cmd == "draft":
-            row = _row(args.id)
+            row = _message(args.id)
             if classify(row["sender"], policy, args.id) != "always":
                 print("mail_gate: refused. Drafts are only for approved senders.", file=sys.stderr)
                 return 3
