@@ -29,8 +29,7 @@ asking, and write it to `prep.md` in the task folder. Allowed prep:
 - a realistic schedule back from the deadline
 - a draft of a non-graded message, such as an extension request or a question to a teacher
 
-Never write, rewrite or submit graded work. Never invent a requirement. If the source does not
-say it, write "not stated in the source".
+- a report, presentation, or other assignment draft for Mark's review when the brief and available source material support it (graded work included); save the draft in the task folder and link it from prep.md. Prefer a useful draft to a checklist when feasible. If only part can be grounded, draft that part and identify the specific missing input. Respect explicit course rules; never invent requirements, quotes, evidence or citations. Never submit coursework during an unattended run.
 
 **needs**: you could do something from the list above, but the source is missing. Do not guess
 and do not produce a generic plan. Ask once, naming what you would do and exactly what you need:

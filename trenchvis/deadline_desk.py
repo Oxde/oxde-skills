@@ -171,13 +171,21 @@ def _get(path: str) -> Any:
         raise RuntimeError(f"Taskclaw GET {path} could not connect: {exc.reason}") from exc
 
 
-def fetch_tasks() -> list[dict[str, Any]]:
-    board = _get("/api/dashboard")
+def fetch_board() -> dict[str, Any]:
+    """The whole dashboard: the task lists plus Taskclaw's areas and projects."""
+    return _get("/api/dashboard")
+
+
+def board_tasks(board: dict[str, Any]) -> list[dict[str, Any]]:
     tasks: dict[str, dict[str, Any]] = {}
     for key in ("inbox", "today", "expired", "upcoming", "anytime", "someday"):
         for task in board.get(key) or []:
             tasks[str(task["id"])] = task
     return list(tasks.values())
+
+
+def fetch_tasks() -> list[dict[str, Any]]:
+    return board_tasks(fetch_board())
 
 
 def fetch_task(tid: str) -> dict[str, Any]:
